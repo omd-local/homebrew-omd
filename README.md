@@ -15,17 +15,17 @@ omd capabilities --json
 omd-mcp < /dev/null
 ```
 
-Use **OMD backend 0.3.0b6** from this tap with **OMD Home 0.2.2** or the
-**0.2.3 candidate** in Obsidian. Capture and optional DeepSeek use the same
-backend; basic capture does not need AI:
+Use **OMD backend 0.3.0b7** from this tap with **OMD Home** in Obsidian.
+Install the plugin separately using the guides below. Capture and optional
+DeepSeek use the same backend; basic capture does not need AI:
 
 - [中文安装与首次使用指南](https://github.com/omd-local/obsidian-omd-home/blob/main/docs/getting-started-mac.md)
 - [English installation and first-use guide](https://github.com/omd-local/obsidian-omd-home/blob/main/docs/getting-started-mac.en.md)
 
 Existing users can run `brew update`, then `brew upgrade omd-local/omd/omd`.
-Confirm `omd --version` reports `0.3.0b6`. Compare the full `build_revision`
+Confirm `omd --version` reports `0.3.0b7`. Compare the full `build_revision`
 from `omd capabilities --json` with `source_revision` in
-[`build-info.json` on the b6 Release](https://github.com/omd-local/markdown-everything/releases/tag/v0.3.0b6).
+[`build-info.json` on the b7 Release](https://github.com/omd-local/markdown-everything/releases/tag/v0.3.0b7).
 In Obsidian, return to **Settings > OMD Home > Capture and processing** and
 run **Check again**. A custom **Advanced OMD paths** override can still select
 an older installation; set it to the installed executable printed by
