@@ -1,0 +1,220 @@
+name: Standard source release validation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standard-source-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clean-source:
+    # The free standard ARM image, not a paid larger runner or the user's Mac.
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      # Replace only with independently recorded, public final-release identities.
+      # The guard rejects these placeholders before any Homebrew operation.
+      EXPECTED_VERSION: '0.3.0b7'
+      EXPECTED_ENGINE_SHA: aa9c3b51d054ceb1fbc924c853579163d872791e
+      EXPECTED_SDIST_SHA256: 5d9c16379fc1acbdc44655e35bdecb57422eac1522de7312d0043f8399291301
+      EXPECTED_WHEEL_SHA256: dc4f26bd177414fdd6de55ef6f003c8477247c9d8ab4f6477b90b782fe8871cb
+      # Update explicitly before binding the tap, then keep that candidate intact.
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - name: Check out exact candidate without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Reject incomplete release identities before Homebrew
+        env:
+          HOMEBREW_CACHE: ${{ runner.temp }}/omd-standard-cache/homebrew
+          HOMEBREW_TEMP: ${{ runner.temp }}/omd-standard-cache/build
+          HOMEBREW_LOGS: ${{ runner.temp }}/omd-standard-evidence/homebrew-logs
+          PIP_CACHE_DIR: ${{ runner.temp }}/omd-standard-cache/pip
+          EVIDENCE_DIR: ${{ runner.temp }}/omd-standard-evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test ! -e "$RUNNER_TEMP/omd-standard-cache"
+          mkdir -p "$EVIDENCE_DIR" "$HOMEBREW_CACHE" "$HOMEBREW_TEMP" "$HOMEBREW_LOGS" "$PIP_CACHE_DIR"
+          python3 scripts/standard_release_gate.py guard --formula Formula/omd.rb \
+            2>&1 | tee "$EVIDENCE_DIR/release-inputs.log"
+          for key in HOMEBREW_CACHE HOMEBREW_TEMP HOMEBREW_LOGS PIP_CACHE_DIR EVIDENCE_DIR; do
+            printf '%s=%s\n' "$key" "${!key}" >> "$GITHUB_ENV"
+          done
+
+      - name: Record native runner identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' 2>&1 | tee "$EVIDENCE_DIR/native-runner.txt"
+          import json
+          import os
+          import platform
+          from pathlib import Path
+          import subprocess
+
+          expected = {
+              "system": "Darwin", "cpu": "arm64", "macos_major": "15",
+              "developer_dir": "/Applications/Xcode_16.4.app/Contents/Developer",
+              "xcode_version": "16.4", "xcode_build": "16F6", "sdk_version": "15.5",
+          }
+          actual = {
+              "system": platform.system(), "cpu": platform.machine(),
+              "macos_version": platform.mac_ver()[0],
+              "toolchain": {"developer_dir": os.environ.get("DEVELOPER_DIR")},
+          }
+          commands = {
+              "xcode": ["xcodebuild", "-version"],
+              "sdk_version": ["xcrun", "--sdk", "macosx", "--show-sdk-version"],
+              "sdk_path": ["xcrun", "--sdk", "macosx", "--show-sdk-path"],
+              "clang_path": ["xcrun", "--find", "clang"],
+              "clang_version": ["xcrun", "clang", "--version"],
+          }
+          for name, argv in commands.items():
+              try:
+                  result = subprocess.run(argv, capture_output=True, text=True, check=False)
+                  record = {"argv": argv, "returncode": result.returncode,
+                            "stdout": result.stdout, "stderr": result.stderr}
+              except OSError as error:
+                  record = {"argv": argv, "returncode": None, "stdout": "", "stderr": str(error)}
+              actual["toolchain"][name] = record
+          proof = {"declared_runner": "macos-15", "expected": expected, "actual": actual}
+          output = Path(os.environ["EVIDENCE_DIR"]) / "native-runner.json"
+          with output.open("x") as stream:
+              json.dump(proof, stream, indent=2)
+              stream.write("\n")
+          print(json.dumps(proof, indent=2))
+          if (actual["system"] != expected["system"]
+                  or actual["cpu"] != expected["cpu"]
+                  or actual["macos_version"].split(".")[0] != expected["macos_major"]):
+              raise SystemExit("Actual native runner differs from the declared macOS15 ARM target")
+          measured = actual["toolchain"]
+          if any(measured[name]["returncode"] != 0 for name in commands):
+              raise SystemExit("Selected Xcode toolchain probe failed; command evidence retained")
+          developer = Path(expected["developer_dir"]).resolve()
+          sdk_path = Path(measured["sdk_path"]["stdout"].strip()).resolve()
+          clang_path = Path(measured["clang_path"]["stdout"].strip()).resolve()
+          if (measured["developer_dir"] != expected["developer_dir"]
+                  or measured["xcode"]["stdout"].strip().splitlines() != [
+                      f"Xcode {expected['xcode_version']}", f"Build version {expected['xcode_build']}"]
+                  or measured["sdk_version"]["stdout"].strip() != expected["sdk_version"]
+                  or not sdk_path.is_relative_to(developer)
+                  or not clang_path.is_relative_to(developer)
+                  or not measured["clang_version"]["stdout"].strip()):
+              raise SystemExit("Actual Xcode/SDK differs from the reviewed stable toolchain")
+          PY
+
+      - name: Verify public canonical Engine assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/standard_release_gate.py assets --output "$EVIDENCE_DIR/public-assets" \
+            2>&1 | tee "$EVIDENCE_DIR/public-assets.log"
+
+      - name: Update Homebrew and bind the actual tap to this candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew update 2>&1 | tee "$EVIDENCE_DIR/brew-update.log"
+          brew config 2>&1 | tee "$EVIDENCE_DIR/brew-config.txt"
+          if brew list --formula --versions omd | grep -q .; then
+            echo 'Refusing a runner with an existing OMD installation' >&2
+            exit 1
+          fi
+          brew tap omd-local/omd 2>&1 | tee "$EVIDENCE_DIR/brew-tap.log"
+          tap_dir="$(brew --repository omd-local/omd)"
+          # The default checkout is a PR merge commit for pull_request events.
+          # Fetch that exact local candidate into the actual Homebrew tap.
+          git -C "$tap_dir" fetch --no-tags "$GITHUB_WORKSPACE" "$GITHUB_SHA"
+          git -C "$tap_dir" checkout --detach FETCH_HEAD
+          test "$(git -C "$tap_dir" rev-parse HEAD)" = "$GITHUB_SHA"
+          cmp "$GITHUB_WORKSPACE/Formula/omd.rb" "$tap_dir/Formula/omd.rb"
+          git -C "$tap_dir" rev-parse HEAD > "$EVIDENCE_DIR/tap-sha.txt"
+          cp "$tap_dir/Formula/omd.rb" "$EVIDENCE_DIR/candidate-omd.rb"
+
+      - name: Install from source with normal dependencies and default superenv
+        shell: bash
+        run: |
+          set -euo pipefail
+          tap_dir="$(brew --repository omd-local/omd)"
+          test "$(git -C "$tap_dir" rev-parse HEAD)" = "$GITHUB_SHA"
+          cmp "$GITHUB_WORKSPACE/Formula/omd.rb" "$tap_dir/Formula/omd.rb"
+          brew install --build-from-source omd-local/omd/omd 2>&1 \
+            | tee "$EVIDENCE_DIR/source-install.log"
+
+      - name: Verify installed command and converter ownership
+        shell: bash
+        run: |
+          set -euo pipefail
+          keg="$(brew --prefix omd-local/omd/omd)"
+          export PATH="$keg/bin:$keg/libexec/bin:$PATH"
+          cmp "$GITHUB_WORKSPACE/Formula/omd.rb" "$keg/.brew/omd.rb"
+          env -u OMD_BUILD_REVISION -u PYTHONPATH -u PYTHONHOME \
+            "$keg/libexec/bin/python" -I "$GITHUB_WORKSPACE/scripts/standard_release_gate.py" \
+            installed --keg "$keg" --brew-prefix "$(brew --prefix)" \
+            --output "$EVIDENCE_DIR/install-identity" \
+            2>&1 | tee "$EVIDENCE_DIR/install-identity.log"
+          "$(brew --prefix python@3.12)/bin/python3.12" -I -m pip \
+            --python="$keg/libexec/bin/python" check 2>&1 \
+            | tee "$EVIDENCE_DIR/install-pip-check.log"
+
+      - name: Run the standard Homebrew test and strict formula audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          keg="$(brew --prefix omd-local/omd/omd)"
+          export PATH="$keg/bin:$keg/libexec/bin:$PATH"
+          brew test --verbose omd-local/omd/omd 2>&1 \
+            | tee "$EVIDENCE_DIR/standard-brew-test.log"
+          brew audit --strict omd-local/omd/omd 2>&1 \
+            | tee "$EVIDENCE_DIR/strict-formula-audit.log"
+
+      - name: Reinstall from source and repeat identity and standard test
+        shell: bash
+        run: |
+          set -euo pipefail
+          tap_dir="$(brew --repository omd-local/omd)"
+          test "$(git -C "$tap_dir" rev-parse HEAD)" = "$GITHUB_SHA"
+          cmp "$GITHUB_WORKSPACE/Formula/omd.rb" "$tap_dir/Formula/omd.rb"
+          brew reinstall --build-from-source omd-local/omd/omd 2>&1 \
+            | tee "$EVIDENCE_DIR/source-reinstall.log"
+          keg="$(brew --prefix omd-local/omd/omd)"
+          export PATH="$keg/bin:$keg/libexec/bin:$PATH"
+          cmp "$GITHUB_WORKSPACE/Formula/omd.rb" "$keg/.brew/omd.rb"
+          env -u OMD_BUILD_REVISION -u PYTHONPATH -u PYTHONHOME \
+            "$keg/libexec/bin/python" -I "$GITHUB_WORKSPACE/scripts/standard_release_gate.py" \
+            installed --keg "$keg" --brew-prefix "$(brew --prefix)" \
+            --output "$EVIDENCE_DIR/reinstall-identity" \
+            2>&1 | tee "$EVIDENCE_DIR/reinstall-identity.log"
+          "$(brew --prefix python@3.12)/bin/python3.12" -I -m pip \
+            --python="$keg/libexec/bin/python" check 2>&1 \
+            | tee "$EVIDENCE_DIR/reinstall-pip-check.log"
+          brew test --verbose omd-local/omd/omd 2>&1 \
+            | tee "$EVIDENCE_DIR/reinstall-standard-brew-test.log"
+          brew audit --strict omd-local/omd/omd 2>&1 \
+            | tee "$EVIDENCE_DIR/reinstall-strict-formula-audit.log"
+
+      - name: Preserve evidence even when a gate fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standard-source-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/omd-standard-evidence
+          if-no-files-found: warn
+          retention-days: 30

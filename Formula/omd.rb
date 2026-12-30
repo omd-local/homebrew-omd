@@ -4,8 +4,8 @@ class Omd < Formula
   desc "One command. Anything (URL, doc, image, reel, podcast) to Markdown"
   homepage "https://github.com/omd-local/markdown-everything"
   # Update url + sha256 on each release. See packaging/homebrew/README.md for steps.
-  url "https://github.com/omd-local/markdown-everything/releases/download/v0.3.0b6/omd-0.3.0b6.tar.gz"
-  sha256 "6d2f8bda363ca7504ae7609b5b9c35bb6010b67f72411f4054a67fdee331e83e"
+  url "https://github.com/omd-local/markdown-everything/releases/download/v0.3.0b7/omd-0.3.0b7.tar.gz"
+  sha256 "5d9c16379fc1acbdc44655e35bdecb57422eac1522de7312d0043f8399291301"
   license "MIT"
   head "https://github.com/omd-local/markdown-everything.git", branch: "main"
 
@@ -20,11 +20,31 @@ class Omd < Formula
   # not fit in the wheels' Mach-O load-command headers.
   preserve_rpath
 
+  # Homebrew normally removes pip's provenance and file inventory. Retain only
+  # the two inputs required to verify this exact temporary Pillow backport.
+  skip_clean "libexec/lib/python3.12/site-packages/pillow-13.0.0+omd.1.dist-info/direct_url.json",
+             "libexec/lib/python3.12/site-packages/pillow-13.0.0+omd.1.dist-info/RECORD"
+
+  # Cleaner walks the physical Cellar while a same-version reinstall can make
+  # prefix return its opt alias. Normalize only that keg before exact matching.
+  def skip_clean?(path)
+    current_prefix = prefix
+    begin
+      real_prefix = current_prefix.realpath
+    rescue Errno::ENOENT
+      return super
+    end
+    if path == real_prefix || path.to_s.start_with?("#{real_prefix}/")
+      path = current_prefix/path.relative_path_from(real_prefix)
+    end
+    super
+  end
+
   # Runtime packages install into an isolated virtualenv. Keep the default
   # Home backend install focused on common document formats; local
   # transcription remains an optional, machine-specific capability.
   def install
-    venv = virtualenv_create(libexec, "python3.12")
+    venv = virtualenv_create(libexec, "python3.12", system_site_packages: false)
 
     # Core OMD has no Python dependencies, so Homebrew's no-deps helper is safe
     # here and links the three public commands into bin.
@@ -35,7 +55,9 @@ class Omd < Formula
     # normal pip resolution or document converters install without dependencies.
     runtime_packages = [
       "markitdown[docx,outlook,pdf,pptx,xls,xlsx]>=0.1.6,<0.2",
-      "pillow>=13.0.0,<14",
+      "pillow @ https://github.com/omd-local/markdown-everything/releases/download/" \
+      "pillow-13.0.0-omd.1/pillow-13.0.0%2Bomd.1.tar.gz#sha256=" \
+      "12917bf554d268cf89e303dfe7104731a868475fc90495386e333250b8f845f7",
     ]
     python = formula_opt_bin("python@3.12")/"python3.12"
     system python, "-m", "pip", "--python=#{venv.root}/bin/python",
@@ -48,6 +70,10 @@ class Omd < Formula
   def caveats
     <<~EOS
       OMD's core backend is installed for OMD Home, the CLI, and MCP.
+
+      Document conversion uses the hash-pinned Pillow 13.0.0+omd.1 source
+      backport. Its build prerequisites and temporary maintenance policy are at:
+          https://github.com/omd-local/markdown-everything/blob/main/docs/pillow-backport.md
 
       In OMD Home settings, set the OMD executable path to:
           #{opt_bin}/omd
@@ -100,8 +126,26 @@ class Omd < Formula
     # Browser UI dependencies are deliberately absent from this core release.
     system libexec/"bin/python", "-c",
            "import importlib.util; assert importlib.util.find_spec('gradio') is None"
-    system libexec/"bin/python", "-c",
-           "from PIL import __version__; assert __version__.startswith('13.')"
+    system libexec/"bin/python", "-c", <<~PY
+      import importlib.metadata
+      import json
+      from urllib.parse import unquote
+      from PIL import __version__, _imaging, _imagingmath
+
+      distribution = importlib.metadata.distribution("pillow")
+      assert distribution.read_text("RECORD")
+      assert distribution.version == __version__ == _imaging.PILLOW_VERSION == "13.0.0+omd.1"
+      assert _imagingmath.__file__
+      origin = json.loads(distribution.read_text("direct_url.json"))
+      expected_url = (
+          "https://github.com/omd-local/markdown-everything/releases/download/"
+          "pillow-13.0.0-omd.1/pillow-13.0.0%2Bomd.1.tar.gz"
+      )
+      assert unquote(origin["url"]) == unquote(expected_url)
+      assert origin["archive_info"]["hashes"]["sha256"] == (
+          "12917bf554d268cf89e303dfe7104731a868475fc90495386e333250b8f845f7"
+      )
+    PY
     assert_match "browser UI", shell_output("#{bin}/omd-ui --help")
     assert_match "unavailable", shell_output("#{bin}/omd-ui 2>&1", 2)
 
@@ -123,13 +167,15 @@ class Omd < Formula
     pdf = +"%PDF-1.4\n"
     offsets = objects.each_with_index.map do |object, index|
       offset = pdf.bytesize
-      pdf << "#{index + 1} 0 obj\n#{object}\nendobj\n"
+      object_number = index + 1
+      pdf << "#{object_number} 0 obj\n#{object}\nendobj\n"
       offset
     end
+    object_count = objects.length + 1
     xref_offset = pdf.bytesize
-    pdf << "xref\n0 #{objects.length + 1}\n0000000000 65535 f \n"
+    pdf << "xref\n0 #{object_count}\n0000000000 65535 f \n"
     offsets.each { |offset| pdf << format("%010d 00000 n \n", offset) }
-    pdf << "trailer\n<< /Size #{objects.length + 1} /Root 1 0 R >>\n"
+    pdf << "trailer\n<< /Size #{object_count} /Root 1 0 R >>\n"
     pdf << "startxref\n#{xref_offset}\n%%EOF\n"
     (testpath/"hi.pdf").binwrite(pdf)
 
