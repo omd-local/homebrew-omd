@@ -170,7 +170,8 @@ jobs:
             installed --keg "$keg" --brew-prefix "$(brew --prefix)" \
             --output "$EVIDENCE_DIR/install-identity" \
             2>&1 | tee "$EVIDENCE_DIR/install-identity.log"
-          "$keg/libexec/bin/python" -I -m pip check 2>&1 \
+          "$(brew --prefix python@3.12)/bin/python3.12" -I -m pip \
+            --python="$keg/libexec/bin/python" check 2>&1 \
             | tee "$EVIDENCE_DIR/install-pip-check.log"
 
       - name: Run the standard Homebrew test and strict formula audit
@@ -201,7 +202,8 @@ jobs:
             installed --keg "$keg" --brew-prefix "$(brew --prefix)" \
             --output "$EVIDENCE_DIR/reinstall-identity" \
             2>&1 | tee "$EVIDENCE_DIR/reinstall-identity.log"
-          "$keg/libexec/bin/python" -I -m pip check 2>&1 \
+          "$(brew --prefix python@3.12)/bin/python3.12" -I -m pip \
+            --python="$keg/libexec/bin/python" check 2>&1 \
             | tee "$EVIDENCE_DIR/reinstall-pip-check.log"
           brew test --verbose omd-local/omd/omd 2>&1 \
             | tee "$EVIDENCE_DIR/reinstall-standard-brew-test.log"
