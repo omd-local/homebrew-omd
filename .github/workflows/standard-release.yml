@@ -17,7 +17,7 @@ concurrency:
 jobs:
   clean-source:
     # The free standard ARM image, not a paid larger runner or the user's Mac.
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       # Replace only with independently recorded, public final-release identities.
@@ -67,7 +67,7 @@ jobs:
             xcrun --sdk macosx --show-sdk-path
           } 2>&1 | tee "$EVIDENCE_DIR/native-runner.txt"
           test "$(uname -m)" = arm64
-          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
 
       - name: Verify public canonical Engine assets
         env:

@@ -204,6 +204,17 @@ def installed(keg, brew_prefix, output):
         Path(sys.prefix).resolve() == venv,
         "Verifier is not using the installed product interpreter",
     )
+    config_path = venv / "pyvenv.cfg"
+    config = config_path.read_text(encoding="utf-8")
+    system_site_packages = [
+        line.partition("=")[2].strip().lower()
+        for line in config.splitlines()
+        if line.partition("=")[0].strip().lower() == "include-system-site-packages"
+    ]
+    require(
+        system_site_packages == ["false"],
+        "Installed virtualenv must explicitly disable system site-packages",
+    )
     require(
         not any(
             os.environ.get(key)
@@ -326,6 +337,8 @@ def installed(keg, brew_prefix, output):
         "python": sys.executable,
         "python_version": sys.version,
         "python_abi": sysconfig.get_config_var("SOABI"),
+        "pyvenv_cfg": {"path": str(config_path), "text": config},
+        "sys_path": sys.path,
         "native_platform": platform.platform(),
         "native_cpu": platform.machine(),
         "commands": commands,
