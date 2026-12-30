@@ -17,9 +17,10 @@ concurrency:
 jobs:
   clean-source:
     # The free standard ARM image, not a paid larger runner or the user's Mac.
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       # Replace only with independently recorded, public final-release identities.
       # The guard rejects these placeholders before any Homebrew operation.
       EXPECTED_VERSION: '0.3.0b7'
@@ -59,15 +60,63 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          {
-            uname -a
-            sw_vers
-            xcodebuild -version
-            xcrun --sdk macosx --show-sdk-version
-            xcrun --sdk macosx --show-sdk-path
-          } 2>&1 | tee "$EVIDENCE_DIR/native-runner.txt"
-          test "$(uname -m)" = arm64
-          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          python3 - <<'PY' 2>&1 | tee "$EVIDENCE_DIR/native-runner.txt"
+          import json
+          import os
+          import platform
+          from pathlib import Path
+          import subprocess
+
+          expected = {
+              "system": "Darwin", "cpu": "arm64", "macos_major": "27",
+              "developer_dir": "/Applications/Xcode_27.1.app/Contents/Developer",
+              "xcode_version": "27.1", "xcode_build": "27A9275", "sdk_version": "27.0",
+          }
+          actual = {
+              "system": platform.system(), "cpu": platform.machine(),
+              "macos_version": platform.mac_ver()[0],
+              "toolchain": {"developer_dir": os.environ.get("DEVELOPER_DIR")},
+          }
+          commands = {
+              "xcode": ["xcodebuild", "-version"],
+              "sdk_version": ["xcrun", "--sdk", "macosx", "--show-sdk-version"],
+              "sdk_path": ["xcrun", "--sdk", "macosx", "--show-sdk-path"],
+              "clang_path": ["xcrun", "--find", "clang"],
+              "clang_version": ["xcrun", "clang", "--version"],
+          }
+          for name, argv in commands.items():
+              try:
+                  result = subprocess.run(argv, capture_output=True, text=True, check=False)
+                  record = {"argv": argv, "returncode": result.returncode,
+                            "stdout": result.stdout, "stderr": result.stderr}
+              except OSError as error:
+                  record = {"argv": argv, "returncode": None, "stdout": "", "stderr": str(error)}
+              actual["toolchain"][name] = record
+          proof = {"declared_runner": "xcode-27", "expected": expected, "actual": actual}
+          output = Path(os.environ["EVIDENCE_DIR"]) / "native-runner.json"
+          with output.open("x") as stream:
+              json.dump(proof, stream, indent=2)
+              stream.write("\n")
+          print(json.dumps(proof, indent=2))
+          if (actual["system"] != expected["system"]
+                  or actual["cpu"] != expected["cpu"]
+                  or actual["macos_version"].split(".")[0] != expected["macos_major"]):
+              raise SystemExit("Actual native runner differs from the declared macOS27 ARM target")
+          measured = actual["toolchain"]
+          if any(measured[name]["returncode"] != 0 for name in commands):
+              raise SystemExit("Selected Xcode toolchain probe failed; command evidence retained")
+          developer = Path(expected["developer_dir"]).resolve()
+          sdk_path = Path(measured["sdk_path"]["stdout"].strip()).resolve()
+          clang_path = Path(measured["clang_path"]["stdout"].strip()).resolve()
+          if (measured["developer_dir"] != expected["developer_dir"]
+                  or measured["xcode"]["stdout"].strip().splitlines() != [
+                      f"Xcode {expected['xcode_version']}", f"Build version {expected['xcode_build']}"]
+                  or measured["sdk_version"]["stdout"].strip() != expected["sdk_version"]
+                  or not sdk_path.is_relative_to(developer)
+                  or not clang_path.is_relative_to(developer)
+                  or not measured["clang_version"]["stdout"].strip()):
+              raise SystemExit("Actual Xcode/SDK differs from the reviewed stable toolchain")
+          PY
 
       - name: Verify public canonical Engine assets
         env:
