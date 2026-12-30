@@ -33,6 +33,7 @@ jobs:
       - name: Check out exact candidate without persisted credentials
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Reject incomplete release identities before Homebrew
