@@ -9,6 +9,7 @@ class Omd < Formula
   license "MIT"
   head "https://github.com/omd-local/markdown-everything.git", branch: "main"
 
+  depends_on "pkgconf" => :build
   depends_on "ffmpeg"
   depends_on "python@3.12"
   depends_on "tesseract"
